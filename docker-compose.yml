@@ -1,0 +1,52 @@
+x-app: &app # shared by the three services that run our code
+  build: .
+  environment:
+    DATABASE_URL: postgresql://desk:desk@postgres:5432/desk
+    REDIS_URL: redis://redis:6379/0
+    CHROMA_URL: http://chroma:8000
+    API_TOKEN: ${API_TOKEN:-demo-token}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  setup: # creates tables and demo data, then stops
+    <<: *app
+    command: python -m desk.setup
+    restart: on-failure # ChromaDB may need a few more seconds to start
+    depends_on:
+      postgres: { condition: service_healthy }
+      chroma: { condition: service_started }
+
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: celery -A desk.worker worker --beat --schedule /tmp/beat --concurrency 4 --loglevel info
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: desk, POSTGRES_PASSWORD: desk, POSTGRES_DB: desk }
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "desk"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+
+  chroma:
+    image: chromadb/chroma:1.5.9
+    volumes: ["chroma-data:/data"]
+
+volumes:
+  postgres-data:
+  chroma-data:
